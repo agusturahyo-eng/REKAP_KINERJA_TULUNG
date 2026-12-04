@@ -500,7 +500,7 @@
         <div id="st-master" class="status" style="margin-bottom:12px;"></div>
 
         <div class="card" style="border-left: 4px solid #e66b00;">
-            <h3>🎯 1. Update Target Massal Per Jenis Rekap (Isi Serentak / Upload File Excel / Copy-Paste Excel)</h3>
+            <h3>🎯 1. Update Target Massal Per Jenis Rekap — <span id="badge-bln-target" style="background:#ffe082; color:#000; padding:2px 8px; border-radius:4px;">Bulan Aktif</span></h3>
             <p style="font-size:12px;color:#555;margin-bottom:10px;">Pilih jenis rekap di bawah. Tersedia opsi untuk: <b>(a)</b> mengisi 1 angka serentak, <b>(b)</b> mengupload file Excel/CSV khusus rekap tersebut, atau <b>(c)</b> Copy-Paste langsung deretan angka dari Excel, lalu klik <b>💾 Simpan Target Rekap Ini ke Database</b>.</p>
             
             <div class="action-bar" style="background:#fff8e1; padding:10px; border-radius:6px; border:1px solid #ffe082;">
@@ -635,11 +635,13 @@ function bukaTab(idx) {
 }
 
 function segarkanTabAktif() {
+    perbaruiLabelBulanTarget();
     // Hanya merender ulang cache jika sudah ada, tanpa menembak Supabase otomatis
     if (tabAktifIdx === 0 && cacheDataDashboard) renderDashboardTable();
     if (tabAktifIdx === 1 && cacheMatriksHarian) renderMatriksHarian();
     if (tabAktifIdx === 3 && cacheCsvRows.tglStr) renderTabelCsvExcel();
     if (tabAktifIdx === 4 && dataDetailRaw.length > 0) renderTabelDetail();
+    if (tabAktifIdx === 5) muatMasterPetugas();
 }
 
 function setStatus(id, msg, tipe) {
@@ -2274,6 +2276,59 @@ async function resetDataWoBulanIni() {
     }
 }
 
+// ================= HELPER TARGET BULANAN (TERPISAH PER BULAN & TAHUN) =================
+function perbaruiLabelBulanTarget() {
+    const selBln = document.getElementById('pilihBulan');
+    const thn = document.getElementById('pilihTahun')?.value || '2026';
+    const namaBln = selBln ? selBln.options[selBln.selectedIndex].text : '';
+    const el = document.getElementById('badge-bln-target');
+    if (el) el.innerText = `Khusus Bulan ${namaBln} ${thn}`;
+}
+
+async function ambilMasterDenganTargetBulanan(bln, thn) {
+    const [ptgRes, tgtRes] = await Promise.all([
+        db.from('master_petugas').select('*').order('no_urut', { ascending: true }),
+        db.from('target_bulanan').select('*').eq('bulan_ke', bln).eq('tahun', thn)
+    ]);
+    if (ptgRes.error) throw ptgRes.error;
+    const list = (ptgRes.data || []).map(p => ({ ...p }));
+
+    // Jika tabel target_bulanan sudah ada dan memiliki data untuk bulan/tahun ini, timpa nilai target di memori
+    if (!tgtRes.error && tgtRes.data && tgtRes.data.length > 0) {
+        const mapTgt = {};
+        tgtRes.data.forEach(t => {
+            mapTgt[String(t.kode_baca || '').trim().toLowerCase()] = t;
+        });
+        list.forEach(p => {
+            const kd = String(p.kode_baca || '').trim().toLowerCase();
+            const t = mapTgt[kd];
+            if (t) {
+                p.target_pdil = t.target_pdil ?? p.target_pdil ?? 0;
+                p.target_pln_mobile = t.target_pln_mobile ?? p.target_pln_mobile ?? 0;
+                p.target_preventif = t.target_preventif ?? p.target_preventif ?? 0;
+                p.target_korektif = t.target_korektif ?? p.target_korektif ?? 0;
+            }
+        });
+    }
+    return list;
+}
+
+async function simpanTargetBulananKeDb(listPetugas, bln, thn) {
+    const payload = listPetugas.map(p => ({
+        kode_baca: String(p.kode_baca || '').trim().toLowerCase(),
+        bulan_ke: bln,
+        tahun: thn,
+        target_pdil: parseInt(p.target_pdil) || 0,
+        target_pln_mobile: parseInt(p.target_pln_mobile) || 0,
+        target_preventif: parseInt(p.target_preventif) || 0,
+        target_korektif: parseInt(p.target_korektif) || 0
+    }));
+    const { error } = await db.from('target_bulanan').upsert(payload, { onConflict: 'kode_baca,bulan_ke,tahun' });
+    if (error) {
+        throw new Error(`Tabel 'target_bulanan' belum siap (${error.message}). Jalankan dulu SQL CREATE TABLE target_bulanan di Supabase SQL Editor!`);
+    }
+}
+
 // ================= 4. LOAD TABEL REKAP UTAMA =================
 async function loadRekap() {
     const selBln = document.getElementById('pilihBulan');
@@ -2283,15 +2338,14 @@ async function loadRekap() {
     setStatus('st-rekap', '⏳ Memuat rekapitulasi dari Supabase...', 'info');
 
     try {
-        const [ptgRes, pdilRes, mobRes, woRes] = await Promise.all([
-            db.from('master_petugas').select('*').order('no_urut', { ascending: true }),
+        const [ptgList, pdilRes, mobRes, woRes] = await Promise.all([
+            ambilMasterDenganTargetBulanan(bln, thn),
             fetchAllSupabase(() => db.from('input_pdil').select('kode_petugas, valid_hitung').eq('bulan_ke', bln).eq('tahun', thn)),
             fetchAllSupabase(() => db.from('input_pln_mobile').select('nama_rekap, valid_hitung').eq('bulan_ke', bln).eq('tahun', thn)),
             fetchAllSupabase(() => db.from('rekap_wo_harian').select('jenis_wo, kode_petugas, jml_close').eq('bulan_ke', bln).eq('tahun', thn))
         ]);
 
-        if (ptgRes.error) throw ptgRes.error;
-        masterPetugasList = ptgRes.data || [];
+        masterPetugasList = ptgList || [];
 
         const cPdil = {}, cMob = {}, cPrev = {}, cKor = {};
         (pdilRes.data || []).forEach(r => {
@@ -2476,15 +2530,14 @@ async function muatMatriksHarian() {
     setStatus('st-harian', `⏳ Memuat rekap matriks harian (Tgl 1-31) Bulan ${namaBln} ${thn}...`, 'info');
 
     try {
-        const [ptgRes, pdilRes, mobRes, woRes] = await Promise.all([
-            db.from('master_petugas').select('*').order('no_urut', { ascending: true }),
+        const [ptgList, pdilRes, mobRes, woRes] = await Promise.all([
+            ambilMasterDenganTargetBulanan(bln, thn),
             fetchAllSupabase(() => db.from('input_pdil').select('kode_petugas, tgl_harian, valid_hitung').eq('bulan_ke', bln).eq('tahun', thn)),
             fetchAllSupabase(() => db.from('input_pln_mobile').select('nama_rekap, tgl_harian, valid_hitung').eq('bulan_ke', bln).eq('tahun', thn)),
             fetchAllSupabase(() => db.from('rekap_wo_harian').select('jenis_wo, kode_petugas, tgl_harian, jml_close').eq('bulan_ke', bln).eq('tahun', thn))
         ]);
 
-        if (ptgRes.error) throw ptgRes.error;
-        masterPetugasList = ptgRes.data || [];
+        masterPetugasList = ptgList || [];
 
         const mPdil = {}, mMob = {}, mPrev = {}, mKor = {};
         (pdilRes.data || []).forEach(r => {
@@ -3884,11 +3937,15 @@ function exportExcelPerKodeBaca() {
 
 // ================= 8. TAB 6: KELOLA PETUGAS & TARGET =================
 async function muatMasterPetugas() {
-    setStatus('st-master', '⏳ Memuat data master petugas & target...', 'info');
+    const selBln = document.getElementById('pilihBulan');
+    const bln = parseInt(selBln.value);
+    const namaBln = selBln.options[selBln.selectedIndex].text;
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    perbaruiLabelBulanTarget();
+
+    setStatus('st-master', `⏳ Memuat data master petugas & target khusus Bulan ${namaBln} ${thn}...`, 'info');
     try {
-        const { data, error } = await db.from('master_petugas').select('*').order('no_urut', { ascending: true });
-        if (error) throw error;
-        masterPetugasList = data || [];
+        masterPetugasList = await ambilMasterDenganTargetBulanan(bln, thn);
 
         const koordSet = [...new Set(masterPetugasList.map(x => x.koordinator).filter(Boolean))];
         document.getElementById('list-koord').innerHTML = koordSet.map(k => `<option value="${k}">`).join('');
@@ -3899,7 +3956,7 @@ async function muatMasterPetugas() {
 
         renderGridTargetPerRekap();
         renderTabelMaster();
-        setStatus('st-master', `✅ Berhasil memuat ${masterPetugasList.length} petugas.`, 'ok');
+        setStatus('st-master', `✅ Berhasil memuat ${masterPetugasList.length} petugas (Target aktif: Bulan ${namaBln} ${thn}).`, 'ok');
     } catch (e) {
         setStatus('st-master', '❌ Error: ' + e.message, 'err');
     }
@@ -4170,19 +4227,20 @@ async function simpanTargetSatuRekap() {
     const field = document.getElementById('pilihRekapTarget').value;
     const sel = document.getElementById('pilihRekapTarget');
     const namaRekap = sel.options[sel.selectedIndex].text;
+    const selBln = document.getElementById('pilihBulan');
+    const bln = parseInt(selBln.value);
+    const namaBln = selBln.options[selBln.selectedIndex].text;
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+
     const btn = document.getElementById('btnUpdateTargetRekap');
     btn.disabled = true;
-    setStatus('st-master', `⏳ Menyimpan perubahan ${namaRekap} ke database Supabase...`, 'info');
+    setStatus('st-master', `⏳ Menyimpan perubahan ${namaRekap} khusus Bulan ${namaBln} ${thn} ke database...`, 'info');
 
     try {
-        // Pastikan daftar masterPetugasList sudah ada
         if (!masterPetugasList.length) {
-            const { data, error } = await db.from('master_petugas').select('*').order('no_urut', { ascending: true });
-            if (error) throw error;
-            masterPetugasList = data || [];
+            masterPetugasList = await ambilMasterDenganTargetBulanan(bln, thn);
         }
 
-        // Baca perubahan terbaru dari tabel bawah terlebih dahulu jika ada
         if (document.querySelectorAll('#tbody-master tr').length > 0) {
             bacaFormMasterKeArray();
         }
@@ -4199,26 +4257,14 @@ async function simpanTargetSatuRekap() {
                 }
             });
         } else if (vSerentak !== "") {
-            // Jika kotak grid atas belum sempat dirender tetapi kotak Isi 1 Angka Serentak sudah diisi (misal 405)
             const angka = parseInt(vSerentak) || 0;
             masterPetugasList.forEach(p => { p[field] = angka; });
         }
 
         if (!masterPetugasList.length) throw new Error("Daftar petugas masih kosong!");
 
-        // Simpan ke database Supabase menggunakan metode Replace Utuh (Delete + Insert) agar tidak pernah terblokir RLS UPDATE Supabase!
-        const { error: delErr } = await db.from('master_petugas').delete().neq('kode_baca', '__never__');
-        if (delErr) {
-            // Fallback ke update per baris jika delete tidak diizinkan
-            const resList = await Promise.all(
-                masterPetugasList.map(p => db.from('master_petugas').update({ [field]: p[field] }).eq('kode_baca', p.kode_baca))
-            );
-            const errUpd = resList.find(r => r.error);
-            if (errUpd) throw errUpd.error;
-        } else {
-            const { error: insErr } = await db.from('master_petugas').insert(masterPetugasList);
-            if (insErr) throw insErr;
-        }
+        // Simpan KHUSUS ke tabel target_bulanan untuk bulan & tahun aktif (tidak mengganggu bulan lain!)
+        await simpanTargetBulananKeDb(masterPetugasList, bln, thn);
 
         renderGridTargetPerRekap();
         renderTabelMaster();
@@ -4226,7 +4272,7 @@ async function simpanTargetSatuRekap() {
         if (cacheMatriksHarian) renderMatriksHarian();
 
         const contohVal = masterPetugasList[0] ? masterPetugasList[0][field] : 0;
-        setStatus('st-master', `✅ ${namaRekap} (contoh nilai: ${contohVal}) untuk seluruh ${masterPetugasList.length} petugas berhasil disimpan ke database & diterapkan ke tabel!`, 'ok');
+        setStatus('st-master', `✅ ${namaRekap} khusus Bulan ${namaBln} ${thn} (contoh: ${contohVal}) berhasil disimpan! Target bulan lain tetap aman.`, 'ok');
     } catch (e) {
         setStatus('st-master', '❌ Gagal update target: ' + e.message, 'err');
     } finally {
@@ -4311,12 +4357,20 @@ async function simpanSatuPetugas(idx) {
         target_korektif: parseInt(tr.querySelector('.m-kor').value) || 0
     };
 
-    setStatus('st-master', `⏳ Menyimpan perubahan petugas ${payload.nama_petugas} (${payload.kode_baca.toUpperCase()})...`, 'info');
+    const bln = parseInt(document.getElementById('pilihBulan').value);
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    setStatus('st-master', `⏳ Menyimpan perubahan petugas ${payload.nama_petugas} (${payload.kode_baca.toUpperCase()}) & target Bulan ${bln}/${thn}...`, 'info');
     try {
-        const { error } = await db.from('master_petugas').update(payload).eq('kode_baca', oldKode);
+        const profilPayload = {
+            no_urut: payload.no_urut, urutan_csv: payload.urutan_csv,
+            kode_baca: payload.kode_baca, nip: payload.nip,
+            nama_petugas: payload.nama_petugas, koordinator: payload.koordinator
+        };
+        const { error } = await db.from('master_petugas').update(profilPayload).eq('kode_baca', oldKode);
         if (error) throw error;
+        await simpanTargetBulananKeDb([payload], bln, thn);
         await muatMasterPetugas();
-        setStatus('st-master', `✅ Data petugas ${payload.nama_petugas} (${payload.kode_baca.toUpperCase()}) berhasil diperbarui!`, 'ok');
+        setStatus('st-master', `✅ Data petugas ${payload.nama_petugas} (${payload.kode_baca.toUpperCase()}) & target Bulan ${bln}/${thn} berhasil diperbarui!`, 'ok');
     } catch (e) {
         setStatus('st-master', '❌ Gagal update petugas: ' + e.message, 'err');
     }
@@ -4374,8 +4428,12 @@ async function simpanMasterPetugas() {
         const { error: insErr } = await db.from('master_petugas').insert(list);
         if (insErr) throw insErr;
 
+        const bln = parseInt(document.getElementById('pilihBulan').value);
+        const thn = parseInt(document.getElementById('pilihTahun').value);
+        await simpanTargetBulananKeDb(list, bln, thn);
+
         await muatMasterPetugas();
-        setStatus('st-master', '✅ Seluruh perubahan Petugas & Target berhasil disimpan ke Database!', 'ok');
+        setStatus('st-master', `✅ Seluruh perubahan Petugas & Target khusus Bulan ${bln}/${thn} berhasil disimpan ke Database!`, 'ok');
     } catch (e) {
         setStatus('st-master', '❌ Gagal menyimpan: ' + e.message, 'err');
     } finally {
@@ -4455,6 +4513,7 @@ window.onload = () => {
     setStatus('st-rekap', 'ℹ️ Silakan klik tombol "🔄 Segarkan Tabel" untuk memuat data dari Supabase.', 'info');
     setStatus('st-harian', 'ℹ️ Silakan klik tombol "🔄 Muat Ulang Data Harian" untuk memuat data dari Supabase.', 'info');
     setStatus('st-cek', 'ℹ️ Silakan klik tombol "🔄 Muat & Segarkan Data" untuk memuat data PDIL & mengecek pelanggan Belum PDIL.', 'info');
+    perbaruiLabelBulanTarget();
     setStatus('st-master', 'ℹ️ Silakan klik tombol "🔄 Segarkan Daftar" untuk memuat daftar petugas dari Supabase.', 'info');
 };
 </script>
