@@ -1973,9 +1973,20 @@ async function prosesFileJsonAcmt() {
             if (parsed && parsed.blth && /^\d{6}$/.test(String(parsed.blth))) {
                 thnTarget = parseInt(String(parsed.blth).substring(0, 4));
                 blnTarget = parseInt(String(parsed.blth).substring(4, 6));
+            } else {
+                const mNameBlth = f.name.match(/(20\d{2})(0[1-9]|1[0-2])/);
+                if (mNameBlth) {
+                    thnTarget = parseInt(mNameBlth[1]);
+                    blnTarget = parseInt(mNameBlth[2]);
+                }
             }
             rawList = ekstrakArrayDariJsonAcmt(parsed);
         } else {
+            const mNameBlth = f.name.match(/(20\d{2})(0[1-9]|1[0-2])/);
+            if (mNameBlth) {
+                thnTarget = parseInt(mNameBlth[1]);
+                blnTarget = parseInt(mNameBlth[2]);
+            }
             const buf = await f.arrayBuffer();
             const wb = XLSX.read(buf, { type: 'array' });
             rawList = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
@@ -1987,7 +1998,7 @@ async function prosesFileJsonAcmt() {
 
         const extracted = [];
         for (const item of rawList) {
-            const rec = normalisasiSatuBarisAcmt(item, defaultBln, defaultThn);
+            const rec = normalisasiSatuBarisAcmt(item, blnTarget, thnTarget);
             if (rec) extracted.push(rec);
         }
 
@@ -1995,7 +2006,7 @@ async function prosesFileJsonAcmt() {
             throw new Error("Tidak ditemukan baris pelanggan dengan IDPEL (52xxxxxxxxxx) dan Kode Petugas yang valid.");
         }
 
-        await simpanBatchPdilKeSupabase(extracted, defaultBln, defaultThn, 'st-acmt');
+        await simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, 'st-acmt');
     } catch (e) {
         setStatus('st-acmt', '❌ Gagal memproses file ACMT: ' + e.message, 'err');
     } finally {
@@ -2081,13 +2092,15 @@ async function tarikLangsungDariAcmt() {
             throw new Error(`Data kosong (0 pelanggan) untuk BLTH ${blthStr} di server ACMT.`);
         }
 
+        const thnTarget = parseInt(blthStr.substring(0, 4)) || defaultThn;
+        const blnTarget = parseInt(blthStr.substring(4, 6)) || defaultBln;
         const extracted = [];
         for (const item of allRaw) {
-            const rec = normalisasiSatuBarisAcmt(item, defaultBln, defaultThn);
+            const rec = normalisasiSatuBarisAcmt(item, blnTarget, thnTarget);
             if (rec) extracted.push(rec);
         }
 
-        await simpanBatchPdilKeSupabase(extracted, defaultBln, defaultThn, 'st-acmt');
+        await simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, 'st-acmt');
     } catch (e) {
         setStatus('st-acmt', `❌ Tidak dapat menarik langsung dari tab ini (${e.message}). Gunakan Opsi 1 (Klik Bookmark 1-Klik di tab ACMT lalu upload file JSON-nya di atas)!`, 'err');
     } finally {
