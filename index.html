@@ -1456,7 +1456,7 @@ async function uploadPdfPdil() {
 
         await db.from('input_pdil').delete().eq('bulan_ke', blnPdf).eq('tahun', thnPdf);
 
-        const jeda = parseInt(document.getElementById('jedaPdil').value) || 3;
+        const rawJeda = parseInt(document.getElementById('jedaPdil').value); const jeda = isNaN(rawJeda) ? 3 : rawJeda;
         const { data: histori } = await fetchAllSupabase(() => db.from('input_pdil').select('idpel, bulan_ke, tahun, waktu_baca, kode_petugas'));
         const mapHistori = {};
         (histori || []).forEach(h => {
@@ -1472,7 +1472,7 @@ async function uploadPdfPdil() {
             const prevList = mapHistori[item.idpel] || [];
             const riwayatDekat = prevList.find(p => (curAbs - p.abs) > 0 && (curAbs - p.abs) < jeda);
 
-            if (seenInPdf[item.idpel]) {
+            if (jeda > 0 && seenInPdf[item.idpel]) {
                 item.valid_hitung = 0;
                 item.status_dobel = `DOBEL DI PDF INI (Sudah dibaca ${seenInPdf[item.idpel].waktu} oleh ${seenInPdf[item.idpel].ptg.toUpperCase()})`;
             } else if (riwayatDekat) {
@@ -1862,8 +1862,8 @@ function normalisasiSatuBarisAcmt(r, defaultBln, defaultThn) {
         kode_petugas: kode,
         waktu_baca: waktuBaca,
         tgl_harian: tgl,
-        bulan_ke: defaultBln,
-        tahun: defaultThn,
+        bulan_ke: bln,
+        tahun: thn,
         valid_hitung: 1
     };
 }
@@ -1881,7 +1881,7 @@ async function simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, status
 
     await db.from('input_pdil').delete().eq('bulan_ke', blnTarget).eq('tahun', thnTarget);
 
-    const jeda = parseInt(document.getElementById('jedaPdil').value) || 3;
+    const rawJeda = parseInt(document.getElementById('jedaPdil').value); const jeda = isNaN(rawJeda) ? 3 : rawJeda;
     const { data: histori } = await fetchAllSupabase(() => db.from('input_pdil').select('idpel, bulan_ke, tahun, waktu_baca, kode_petugas'));
     const mapHistori = {};
     (histori || []).forEach(h => {
@@ -1897,7 +1897,7 @@ async function simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, status
         const prevList = mapHistori[item.idpel] || [];
         const riwayatDekat = prevList.find(p => (curAbs - p.abs) > 0 && (curAbs - p.abs) < jeda);
 
-        if (seenInBatch[item.idpel]) {
+        if (jeda > 0 && seenInBatch[item.idpel]) {
             item.valid_hitung = 0;
             item.status_dobel = `DOBEL DI DATA INI (Sudah dibaca ${seenInBatch[item.idpel].waktu} oleh ${seenInBatch[item.idpel].ptg.toUpperCase()})`;
         } else if (riwayatDekat) {
@@ -1967,28 +1967,12 @@ async function prosesFileJsonAcmt() {
     setStatus('st-acmt', '⏳ Membaca & memproses file data ACMT...', 'info');
     try {
         let rawList = [];
-        let blnTarget = defaultBln, thnTarget = defaultThn;
 
         if (f.name.toLowerCase().endsWith('.json')) {
             const text = await f.text();
             const parsed = JSON.parse(text);
-            if (parsed && parsed.blth && /^\d{6}$/.test(String(parsed.blth))) {
-                thnTarget = parseInt(String(parsed.blth).substring(0, 4));
-                blnTarget = parseInt(String(parsed.blth).substring(4, 6));
-            } else {
-                const mNameBlth = f.name.match(/(20\d{2})(0[1-9]|1[0-2])/);
-                if (mNameBlth) {
-                    thnTarget = parseInt(mNameBlth[1]);
-                    blnTarget = parseInt(mNameBlth[2]);
-                }
-            }
             rawList = ekstrakArrayDariJsonAcmt(parsed);
         } else {
-            const mNameBlth = f.name.match(/(20\d{2})(0[1-9]|1[0-2])/);
-            if (mNameBlth) {
-                thnTarget = parseInt(mNameBlth[1]);
-                blnTarget = parseInt(mNameBlth[2]);
-            }
             const buf = await f.arrayBuffer();
             const wb = XLSX.read(buf, { type: 'array' });
             rawList = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
@@ -2000,13 +1984,25 @@ async function prosesFileJsonAcmt() {
 
         const extracted = [];
         for (const item of rawList) {
-            const rec = normalisasiSatuBarisAcmt(item, blnTarget, thnTarget);
+            const rec = normalisasiSatuBarisAcmt(item, defaultBln, defaultThn);
             if (rec) extracted.push(rec);
         }
 
         if (!extracted.length) {
             throw new Error("Tidak ditemukan baris pelanggan dengan IDPEL (52xxxxxxxxxx) dan Kode Petugas yang valid.");
         }
+
+        // Tentukan bulan & tahun dominan dari tanggal baca aktual di dalam data (persis seperti mesin PDF), fallback ke Bulan Aktif
+        const freqBln = {};
+        extracted.forEach(x => {
+            const key = `${x.bulan_ke}_${x.tahun}`;
+            freqBln[key] = (freqBln[key] || 0) + 1;
+        });
+        let topKey = `${defaultBln}_${defaultThn}`, maxCnt = 0;
+        for (const [k, cnt] of Object.entries(freqBln)) {
+            if (cnt > maxCnt) { maxCnt = cnt; topKey = k; }
+        }
+        const [blnTarget, thnTarget] = topKey.split('_').map(Number);
 
         await simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, 'st-acmt');
     } catch (e) {
@@ -2094,13 +2090,22 @@ async function tarikLangsungDariAcmt() {
             throw new Error(`Data kosong (0 pelanggan) untuk BLTH ${blthStr} di server ACMT.`);
         }
 
-        const thnTarget = parseInt(blthStr.substring(0, 4)) || defaultThn;
-        const blnTarget = parseInt(blthStr.substring(4, 6)) || defaultBln;
         const extracted = [];
         for (const item of allRaw) {
-            const rec = normalisasiSatuBarisAcmt(item, blnTarget, thnTarget);
+            const rec = normalisasiSatuBarisAcmt(item, defaultBln, defaultThn);
             if (rec) extracted.push(rec);
         }
+
+        const freqBln = {};
+        extracted.forEach(x => {
+            const key = `${x.bulan_ke}_${x.tahun}`;
+            freqBln[key] = (freqBln[key] || 0) + 1;
+        });
+        let topKey = `${defaultBln}_${defaultThn}`, maxCnt = 0;
+        for (const [k, cnt] of Object.entries(freqBln)) {
+            if (cnt > maxCnt) { maxCnt = cnt; topKey = k; }
+        }
+        const [blnTarget, thnTarget] = topKey.split('_').map(Number);
 
         await simpanBatchPdilKeSupabase(extracted, blnTarget, thnTarget, 'st-acmt');
     } catch (e) {
@@ -3037,7 +3042,7 @@ async function muatDataDetail() {
     const jenis = document.getElementById('jenisCek').value;
     const bln = parseInt(document.getElementById('pilihBulan').value);
     const thn = parseInt(document.getElementById('pilihTahun').value);
-    const jeda = parseInt(document.getElementById('jedaPdil').value) || 3;
+    const rawJeda = parseInt(document.getElementById('jedaPdil').value); const jeda = isNaN(rawJeda) ? 3 : rawJeda;
 
     const boxRekapKd = document.getElementById('box-rekap-kodebaca');
     if (boxRekapKd) boxRekapKd.style.display = (jenis === 'MOBILE') ? 'none' : 'block';
