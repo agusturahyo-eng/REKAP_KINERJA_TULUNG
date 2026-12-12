@@ -4498,6 +4498,17 @@ async function uploadMasterExcel() {
 }
 
 window.onload = () => {
+    // Set otomatis Bulan Aktif, Tahun, dan BLTH ACMT sesuai bulan berjalan saat ini
+    const now = new Date();
+    const blnNow = now.getMonth() + 1;
+    const thnNow = now.getFullYear();
+    const elBln = document.getElementById('pilihBulan');
+    const elThn = document.getElementById('pilihTahun');
+    const elBlthAcmt = document.getElementById('blthAcmt');
+    if (elBln) elBln.value = String(blnNow);
+    if (elThn) elThn.value = String(thnNow);
+    if (elBlthAcmt) elBlthAcmt.value = `${thnNow}${String(blnNow).padStart(2, '0')}`;
+
     // Kosongkan cache localStorage lama jika masih menunjuk ke URL lama
     if (localStorage.getItem('dtplg3_url') === SB_URL) {
         localStorage.removeItem('dtplg3_url');
