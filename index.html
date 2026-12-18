@@ -421,6 +421,30 @@
                 <button class="action teal" onclick="exportExcelSudahDanBelumPdil()">📥 Download Excel Lengkap (Sheet SUDAH PDIL + BELUM PDIL + Rekap)</button>
                 <button class="action orange" onclick="exportExcelPerKodeBaca()">📥 Download Excel Per Kode Baca (C01-C36 Multi-Sheet)</button>
                 <button class="action" style="background:#455a64;" onclick="toggleRekapKodeBacaBox()">📋 Lihat & Download per Kode Baca (Tabel Ringkas)</button>
+                <button class="action orange" onclick="toggleBoxOverrideMobile()">🛠️ Menu Hitung IDPEL Dobel (PLN Mobile)</button>
+            </div>
+
+            <!-- Box Menu Pengecualian & Hitung IDPEL Dobel (PLN Mobile) -->
+            <div id="box-override-mobile" style="display:none; margin-bottom:14px; background:#fff8e1; border:1px solid #ffb74d; border-radius:8px; padding:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                    <b style="color:#e65100; font-size:13.5px;">🛠️ Menu Hitung IDPEL Dobel (Pengecualian PLN Mobile — Bulan Aktif)</b>
+                    <button class="action red" style="padding:4px 9px; font-size:11.5px;" onclick="hapusSemuaOverrideMobBulanIni()">🗑️ Reset Pengecualian Bulan Ini</button>
+                </div>
+                <p style="font-size:12px; color:#444; margin:0 0 8px 0;">
+                    Tempel 1 atau banyak IDPEL yang terbaca dobel (misal entri ulang karena petugas lama resign), lalu pilih <b>Petugas yang Berhak Dihitung</b>. Atau langsung klik tombol <b>✅ Hitung</b> pada baris di tabel PLN Mobile di bawah. Aturan ini otomatis tersimpan sehingga <b>tidak hilang saat Tarik & Validasi PLN Mobile ulang</b>.
+                </p>
+                <div style="display:flex; gap:10px; align-items:flex-start; flex-wrap:wrap;">
+                    <textarea id="txtIdpelOverrideMob" placeholder="Tempel daftar IDPEL di sini (1 baris 1 IDPEL, atau pisahkan koma/spasi)...&#10;Contoh:&#10;524050123456&#10;524050654321" style="width:260px; height:72px; font-family:monospace; font-size:12px;"></textarea>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label style="font-size:12px;"><b>Petugas yang Berhak Dihitung:</b><br>
+                            <select id="selPtgOverrideMob" style="min-width:220px; font-weight:bold; color:#0056b3;">
+                                <option value="ALL">-- Hitung Baris Dobel Terakhir --</option>
+                            </select>
+                        </label>
+                        <button class="action green" onclick="terapkanOverrideMassalMob()">✅ Hitung & Validkan IDPEL Ini</button>
+                    </div>
+                </div>
+                <div id="list-override-mob" style="margin-top:8px; font-size:12px; color:#333;"></div>
             </div>
 
             <div style="margin-bottom:8px;">
@@ -982,6 +1006,187 @@ function gvizJsonp(sheetId, tqQuery, gid) {
     });
 }
 
+// ================= HELPER OVERRIDE / HITUNG IDPEL DOBEL PLN MOBILE =================
+function getOverrideMobRules() {
+    try { return JSON.parse(localStorage.getItem('pln_mobile_override_rules') || '[]'); }
+    catch (_) { return []; }
+}
+
+function saveOverrideMobRules(rules) {
+    try { localStorage.setItem('pln_mobile_override_rules', JSON.stringify(rules)); } catch (_) {}
+}
+
+function terapkanAturanOverrideKeBatchMob(batch, blnAktif, thnAktif) {
+    const rules = getOverrideMobRules().filter(x => x.bulan_ke === blnAktif && x.tahun === thnAktif);
+    if (!rules.length) return;
+
+    rules.forEach(rule => {
+        const idTarget = String(rule.idpel || '').replace(/\D/g, '');
+        const ptgTarget = String(rule.nama_petugas || 'ALL').trim().toUpperCase();
+        const matches = batch.filter(b => String(b.idpel || '').replace(/\D/g, '') === idTarget);
+        if (!matches.length) return;
+
+        let chosen = null;
+        if (ptgTarget !== 'ALL') {
+            chosen = matches.find(b => String(b.nama_petugas || '').trim().toUpperCase() === ptgTarget || String(b.nama_rekap || '').trim().toUpperCase() === ptgTarget);
+        }
+        if (!chosen) chosen = matches[matches.length - 1];
+
+        matches.forEach(b => {
+            if (b === chosen) {
+                b.valid_hitung = 1;
+                b.status_validasi = `VALID (MANUAL OVERRIDE - ${b.nama_petugas})`;
+            } else {
+                b.valid_hitung = 0;
+                b.status_validasi = `DIALIHKAN KE ${chosen.nama_petugas} (OVERRIDE DOBEL)`;
+            }
+        });
+    });
+}
+
+function toggleBoxOverrideMobile() {
+    const box = document.getElementById('box-override-mobile');
+    if (!box) return;
+    box.style.display = box.style.display === 'none' ? 'block' : 'none';
+    isiDropdownPetugasOverrideMob();
+    renderDaftarOverrideMob();
+}
+
+function isiDropdownPetugasOverrideMob() {
+    const sel = document.getElementById('selPtgOverrideMob');
+    if (!sel) return;
+    const curVal = sel.value;
+    let html = `<option value="ALL">-- Hitung Baris Dobel Terakhir --</option>`;
+    masterPetugasList.forEach(p => {
+        const nm = String(p.nama_petugas || '').trim().toUpperCase();
+        const kd = String(p.kode_baca || '').toUpperCase();
+        if (nm) html += `<option value="${nm}">${kd} - ${nm}</option>`;
+    });
+    sel.innerHTML = html;
+    if ([...sel.options].some(o => o.value === curVal)) sel.value = curVal;
+}
+
+function renderDaftarOverrideMob() {
+    const el = document.getElementById('list-override-mob');
+    if (!el) return;
+    const bln = parseInt(document.getElementById('pilihBulan').value);
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    const rules = getOverrideMobRules().filter(x => x.bulan_ke === bln && x.tahun === thn);
+
+    if (!rules.length) {
+        el.innerHTML = `<span style="color:#777;"><i>Belum ada IDPEL pengecualian dobel untuk Bulan ${bln}/${thn}.</i></span>`;
+        return;
+    }
+
+    let html = `<b>Daftar IDPEL Pengecualian Aktif (Bulan ${bln}/${thn} — ${rules.length} IDPEL):</b><div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:5px;">`;
+    rules.forEach(r => {
+        const ptgLbl = r.nama_petugas === 'ALL' ? 'Baris Terakhir' : r.nama_petugas;
+        html += `<span style="background:#fff; border:1px solid #e65100; color:#e65100; padding:2px 7px; border-radius:12px; font-size:11.5px; display:inline-flex; align-items:center; gap:5px;">
+            <b>${r.idpel}</b> &rarr; ${ptgLbl}
+            <button onclick="hapusSatuOverrideMob('${r.idpel}')" style="border:none; background:#dc3545; color:#fff; border-radius:50%; width:16px; height:16px; font-size:10px; cursor:pointer; line-height:14px; padding:0;" title="Hapus pengecualian ini">&times;</button>
+        </span>`;
+    });
+    html += `</div>`;
+    el.innerHTML = html;
+}
+
+async function prosesSimpanOverrideMobKeDb(listIdpel, targetPetugas) {
+    const bln = parseInt(document.getElementById('pilihBulan').value);
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    const ptgUpper = String(targetPetugas || 'ALL').trim().toUpperCase();
+
+    let rules = getOverrideMobRules();
+    listIdpel.forEach(idpel => {
+        rules = rules.filter(x => !(x.idpel === idpel && x.bulan_ke === bln && x.tahun === thn));
+        rules.push({ idpel, nama_petugas: ptgUpper, bulan_ke: bln, tahun: thn });
+    });
+    saveOverrideMobRules(rules);
+
+    // Update langsung di database Supabase untuk bulan & tahun aktif
+    const { data: rowsMob, error } = await fetchAllSupabase(() => db.from('input_pln_mobile').select('*').eq('bulan_ke', bln).eq('tahun', thn).in('idpel', listIdpel));
+    if (error) throw error;
+
+    let jmlTerupdate = 0;
+    for (const idpel of listIdpel) {
+        const matches = (rowsMob || []).filter(r => String(r.idpel || '').replace(/\D/g, '') === idpel);
+        if (!matches.length) continue;
+
+        let chosen = null;
+        if (ptgUpper !== 'ALL') {
+            chosen = matches.find(r => String(r.nama_petugas || '').trim().toUpperCase() === ptgUpper || String(r.nama_rekap || '').trim().toUpperCase() === ptgUpper);
+        }
+        if (!chosen) chosen = matches[matches.length - 1];
+
+        for (const row of matches) {
+            const isChosen = (row.no_urut === chosen.no_urut && row.waktu_entry === chosen.waktu_entry);
+            const payload = isChosen
+                ? { valid_hitung: 1, status_validasi: `VALID (MANUAL OVERRIDE - ${chosen.nama_petugas})` }
+                : { valid_hitung: 0, status_validasi: `DIALIHKAN KE ${chosen.nama_petugas} (OVERRIDE DOBEL)` };
+
+            let q = db.from('input_pln_mobile').update(payload).eq('bulan_ke', bln).eq('tahun', thn).eq('idpel', row.idpel);
+            if (row.no_urut !== undefined && row.no_urut !== null) q = q.eq('no_urut', row.no_urut);
+            else q = q.eq('nama_petugas', row.nama_petugas);
+            await q;
+        }
+        jmlTerupdate++;
+    }
+    return jmlTerupdate;
+}
+
+async function terapkanOverrideMassalMob() {
+    const raw = (document.getElementById('txtIdpelOverrideMob')?.value || '').trim();
+    const targetPtg = document.getElementById('selPtgOverrideMob')?.value || 'ALL';
+    const idpels = [...new Set((raw.match(/\d{10,12}/g) || []))];
+    if (!idpels.length) {
+        return setStatus('st-cek', '⚠️ Masukkan minimal 1 IDPEL (12 digit angka) pada kotak daftar IDPEL!', 'err');
+    }
+
+    setStatus('st-cek', `⏳ Memvalidkan ${idpels.length} IDPEL dobel untuk ${targetPtg === 'ALL' ? 'baris terakhir' : targetPtg}...`, 'info');
+    try {
+        const jml = await prosesSimpanOverrideMobKeDb(idpels, targetPtg);
+        document.getElementById('txtIdpelOverrideMob').value = '';
+        renderDaftarOverrideMob();
+        if (document.getElementById('jenisCek').value === 'MOBILE') await muatDataDetail();
+        if (cacheDataDashboard) await loadRekap();
+        setStatus('st-cek', `✅ Berhasil memvalidkan ${jml} IDPEL dobel! Aturan tersimpan otomatis untuk sinkronisasi berikutnya.`, 'ok');
+    } catch (e) {
+        setStatus('st-cek', '❌ Gagal memvalidkan IDPEL: ' + e.message, 'err');
+    }
+}
+
+async function validkanSatuBarisMob(idpel, namaPetugas) {
+    setStatus('st-cek', `⏳ Menghitung & memvalidkan IDPEL ${idpel} atas nama ${namaPetugas}...`, 'info');
+    try {
+        await prosesSimpanOverrideMobKeDb([idpel], namaPetugas);
+        renderDaftarOverrideMob();
+        await muatDataDetail();
+        if (cacheDataDashboard) await loadRekap();
+        setStatus('st-cek', `✅ IDPEL ${idpel} (${namaPetugas}) sekarang VALID & DIHITUNG!`, 'ok');
+    } catch (e) {
+        setStatus('st-cek', '❌ Gagal memvalidkan baris: ' + e.message, 'err');
+    }
+}
+
+async function hapusSatuOverrideMob(idpel) {
+    const bln = parseInt(document.getElementById('pilihBulan').value);
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    let rules = getOverrideMobRules();
+    rules = rules.filter(x => !(x.idpel === idpel && x.bulan_ke === bln && x.tahun === thn));
+    saveOverrideMobRules(rules);
+    renderDaftarOverrideMob();
+    setStatus('st-cek', `ℹ️ Pengecualian untuk IDPEL ${idpel} dihapus. Klik "🔄 Tarik & Validasi PLN Mobile" di Tab 3 untuk mengembalikan status aslinya.`, 'info');
+}
+
+function hapusSemuaOverrideMobBulanIni() {
+    const bln = parseInt(document.getElementById('pilihBulan').value);
+    const thn = parseInt(document.getElementById('pilihTahun').value);
+    if (!confirm(`Yakin ingin menghapus semua aturan pengecualian IDPEL dobel PLN Mobile untuk Bulan ${bln}/${thn}?`)) return;
+    let rules = getOverrideMobRules().filter(x => !(x.bulan_ke === bln && x.tahun === thn));
+    saveOverrideMobRules(rules);
+    renderDaftarOverrideMob();
+    setStatus('st-cek', `✅ Semua pengecualian dobel PLN Mobile Bulan ${bln}/${thn} dihapus. Klik "🔄 Tarik & Validasi PLN Mobile" di Tab 3 jika ingin mereset status di database.`, 'ok');
+}
+
 // ================= 1. SINKRON PLN MOBILE DARI MASTER RESPONSES =================
 async function tarikPlnMobile() {
     const btn = document.getElementById('btnMobile');
@@ -1112,6 +1317,9 @@ async function tarikPlnMobile() {
                 status_validasi: status
             });
         }
+
+        // Terapkan aturan pengecualian IDPEL dobel yang sudah disimpan user (jika ada)
+        terapkanAturanOverrideKeBatchMob(batch, blnAktif, thnAktif);
 
         await db.from('input_pln_mobile').delete().eq('bulan_ke', blnAktif).eq('tahun', thnAktif);
 
@@ -3719,14 +3927,25 @@ function renderTabelDetail() {
         const jmlValid = list.filter(x => x.valid_hitung === 1).length;
         const jmlInvalid = list.length - jmlValid;
         document.getElementById('info-ringkas-cek').innerText = `Total Sesuai Filter PLN Mobile: ${list.length.toLocaleString('id-ID')} baris (✅ Dihitung: ${jmlValid.toLocaleString('id-ID')} | ⚠️ Tidak Dihitung/Dobel: ${jmlInvalid.toLocaleString('id-ID')})`;
+        isiDropdownPetugasOverrideMob();
+        renderDaftarOverrideMob();
         thead.innerHTML = `<tr>
             <th>No</th><th>Waktu Entry</th><th>IDPEL</th><th>Nama Pelanggan</th>
-            <th>Tgl Transaksi</th><th>Nama Petugas</th><th>Status Validasi (Alasan)</th>
+            <th>Tgl Transaksi</th><th>Nama Petugas</th><th>Status Validasi (Alasan)</th><th>Aksi</th>
         </tr>`;
         let html = "";
         tampilList.forEach((r, idx) => {
             const noUrutAsli = startIdx + idx + 1;
             const cls = r.valid_hitung === 1 ? 'hijau-teks' : 'merah-teks';
+            const idSafe = String(r.idpel || '').replace(/'/g, '');
+            const nmSafe = String(r.nama_petugas || '').replace(/'/g, '');
+            const isOverride = String(r.status_validasi || '').includes('OVERRIDE');
+            let btnAksi = '-';
+            if (r.valid_hitung !== 1 && idSafe) {
+                btnAksi = `<button class="action green" style="padding:3px 8px; font-size:11px;" onclick="validkanSatuBarisMob('${idSafe}', '${nmSafe}')" title="Tetap hitung baris ini untuk ${nmSafe}">✅ Hitung</button>`;
+            } else if (isOverride && idSafe) {
+                btnAksi = `<button class="action red" style="padding:3px 8px; font-size:11px;" onclick="hapusSatuOverrideMob('${idSafe}')" title="Batalkan pengecualian">↩️ Batal</button>`;
+            }
             html += `<tr>
                 <td>${noUrutAsli}</td>
                 <td>${r.waktu_entry || ''}</td>
@@ -3735,9 +3954,10 @@ function renderTabelDetail() {
                 <td>${r.tgl_transaksi || ''}</td>
                 <td style="text-align:left"><b>${r.nama_petugas || ''}</b></td>
                 <td class="${cls}" style="text-align:left">${r.status_validasi || ''}</td>
+                <td>${btnAksi}</td>
             </tr>`;
         });
-        tbody.innerHTML = html || `<tr><td colspan="7">Tidak ada data sesuai filter.</td></tr>`;
+        tbody.innerHTML = html || `<tr><td colspan="8">Tidak ada data sesuai filter.</td></tr>`;
         return;
     }
 
